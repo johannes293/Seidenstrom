@@ -12,13 +12,18 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 #hint.off{opacity:0}
 #level{position:fixed;right:14px;top:30%;height:40%;width:2px;background:#ffffff18;opacity:0;transition:opacity 1.2s;pointer-events:none}
 #level i{position:absolute;left:0;bottom:0;width:100%;background:#f1d3a0aa}
+#dots{position:fixed;left:0;right:0;bottom:calc(18px + env(safe-area-inset-bottom,0px));display:flex;justify-content:center;gap:12px;opacity:0;transition:opacity .6s;pointer-events:none}
+#dots.on{opacity:1}
+#dots i{width:5px;height:5px;border-radius:50%;background:#fff;opacity:.25}
+#dots i.a{opacity:.8;box-shadow:0 0 7px #fff9}
 #level.on{opacity:1;transition-duration:.2s}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="hint" role="status">Tippen, um zu beginnen<br>Wischen nach oben oder unten stimmt die Empfindlichkeit</div>
+<div id="hint" role="status">Tippen, um zu beginnen<br>Mit 4 Fingern seitwärts: Modus wechseln<br>Mit 2 Fingern hoch oder runter: Empfindlichkeit</div>
 <div id="level"><i></i></div>
+<div id="dots"><i></i><i></i><i></i><i></i><i></i><i></i></div>
 
 <script id="fs" type="x-shader/x-fragment">
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -117,6 +122,122 @@ void main(){
 }
 </script>
 
+<script id="m2" type="x-shader/x-fragment">
+uniform float T, drift, pulse, wave;
+void main(){
+  vec2 p=(gl_FragCoord.xy-.5*res)/min(res.x,res.y);
+  vec3 col=vec3(.006,.008,.02)+vec3(.012,.008,.025)*(1.+snoise(p*1.3+T*.01));
+  float l=length(p), ring=sin(l*11.-wave);
+  p+=p/(l+.2)*ring*pulse*.035;
+  for(int i=0;i<4;i++){
+    float k=float(i), n=5.+k*4.;
+    vec2 g=p*n+vec2(sin(drift*.4+k*2.),drift*(.5+k*.15))+k*17.3;
+    g.x+=.35*sin(g.y*.6+drift+k);
+    vec2 id=floor(g);
+    float h=hash(id+k*31.), h2=hash(id+71.7);
+    vec2 c=fract(g)-.5-.22*vec2(sin(T*.11+h*40.),cos(T*.09+h2*40.));
+    float r=.07+.17*h2*h2;
+    float dotv=smoothstep(r,r*.15,length(c))*step(.3,h);
+    float tw=.75+.25*sin(T*.3+h*60.);
+    col+=palette(.2+h*.5+mid*.15)*dotv*tw*(.62-k*.09)*(1.+pulse*.7*(.5+.5*ring)+high*.4);
+  }
+  gl_FragColor=finish(col);
+}
+</script>
+<script id="m3" type="x-shader/x-fragment">
+uniform float T;
+uniform vec4 rip[10];
+void main(){
+  vec2 p=(gl_FragCoord.xy-.5*res)/min(res.x,res.y)*1.5;
+  vec2 g=vec2(0.);
+  for(int i=0;i<6;i++){
+    float k=float(i), a=k*2.4;
+    vec2 d=vec2(cos(a),sin(a));
+    float f=9.+k*3.7;
+    g+=d*cos(dot(p,d)*f+T*(.35+k*.07)+2.*snoise(p*.6+k))*(.006+bass*.028)/(1.+k*.35);
+  }
+  for(int i=0;i<10;i++){
+    float age=T-rip[i].z;
+    if(rip[i].w<=0.||age<0.||age>8.)continue;
+    vec2 v=p-rip[i].xy;
+    float d=length(v), x=d-age*.34;
+    float env=exp(-x*x*38.)*exp(-age*.45)*smoothstep(0.,.25,age)*(1.-smoothstep(6.,8.,age));
+    g+=v/(d+.001)*cos(x*34.)*env*rip[i].w*.32/(1.+d);
+  }
+  vec3 n=normalize(vec3(-g*1.6,.35));
+  vec2 refl=p+n.xy*1.4;
+  vec3 col=mix(vec3(.006,.014,.032),vec3(.025,.075,.13),smoothstep(-1.2,1.4,refl.y+.3*snoise(refl*.5+T*.015)));
+  vec2 m=refl-vec2(.15,.55);
+  col+=vec3(.35,.42,.55)*exp(-dot(m,m)*2.2)*(.35+mid*.25);
+  col+=vec3(.5,.62,.75)*pow(max(dot(n,normalize(vec3(-.4,.55,.73))),0.),24.)*.3;
+  col+=palette(.25+mid*.2)*length(n.xy)*.16;
+  gl_FragColor=finish(col);
+}
+</script>
+<script id="m4" type="x-shader/x-fragment">
+uniform float T, drift, pulse;
+void main(){
+  vec2 uv=gl_FragCoord.xy/res;
+  float x=(uv.x-.5)*res.x/res.y;
+  vec3 col=mix(vec3(.012,.035,.06),vec3(.004,.006,.022),uv.y);
+  vec2 sg=floor(gl_FragCoord.xy/3.);
+  col+=step(.997,hash(sg))*hash(sg+5.)*.35*uv.y;
+  for(int i=0;i<3;i++){
+    float k=float(i);
+    float sway=snoise(vec2(uv.y*1.2-drift*.3,k*4.+drift*.15))*(.12+pulse*.12+mid*.08)*uv.y;
+    float xx=x+sway+k*.37;
+    float base=.22+k*.14+.13*snoise(vec2(xx*1.3+drift*.12,k*7.));
+    float h=uv.y-base;
+    float rays=.55+.45*snoise(vec2(xx*14.+2.*snoise(vec2(xx*3.,T*.03+k)),T*.07+k*3.));
+    float patchv=smoothstep(-.5,.8,snoise(vec2(xx*1.8-drift*.1,k*11.+T*.012)));
+    float a=smoothstep(-.025,.05,h)*exp(-max(h,0.)*(3.6-bass*1.2));
+    vec3 c=mix(vec3(.12,.75,.48),vec3(.38,.2,.65),smoothstep(.02,.42,h));
+    col+=c*a*patchv*(.25+.75*rays)*(.55-k*.1)*(1.+pulse*.35+bass*.3);
+  }
+  gl_FragColor=finish(col/(1.+col*.25));
+}
+</script>
+<script id="m5" type="x-shader/x-fragment">
+uniform float T, breath;
+void main(){
+  vec2 p=(gl_FragCoord.xy-.5*res)/min(res.x,res.y)*2.;
+  float l=length(p);
+  vec2 dir=p/(l+.0001);
+  float wob=snoise(dir*1.3+T*.07)*.035+snoise(dir*2.6-T*.05)*.015;
+  float R=.34+.3*breath+wob;
+  float d=l-R;
+  float tex=snoise(p*1.8+vec2(snoise(p+T*.04),T*.03));
+  vec3 warm=mix(vec3(.33,.3,.7),vec3(.9,.55,.28),clamp(mid*1.3+.2*breath,0.,1.));
+  vec3 col=vec3(.012,.015,.04);
+  float core=smoothstep(.3,-.4,d);
+  col+=warm*core*(.55+.14*tex+.15*breath);
+  col+=vec3(.95,.85,.75)*exp(-l*l/(R*R)*3.5)*.22;
+  col+=mix(warm,vec3(.25,.45,.55),.4)*exp(-max(d,0.)*3.8)*(1.-core)*.34;
+  for(int i=1;i<4;i++){
+    float k=float(i);
+    float x=d-k*.11-high*.03*k-wob*k*.4;
+    col+=warm*exp(-x*x*2200.)*(.035+mid*.12+high*.14)/k;
+  }
+  gl_FragColor=finish(col/(1.+col*.2));
+}
+</script>
+<script id="m6" type="x-shader/x-fragment">
+uniform float T, drift;
+void main(){
+  vec2 p=(gl_FragCoord.xy-.5*res)/min(res.x,res.y)*2.;
+  vec2 w=vec2(snoise(p*.7+drift*.18),snoise(p*.7+5.2-drift*.15));
+  float a=1.-abs(snoise(p*1.5+w*(.55+bass*.25)+vec2(drift*.22,0.)));
+  float b=1.-abs(snoise(p*1.7-w*(.6+bass*.25)-vec2(0.,drift*.19)));
+  float c=pow(max(a*b,0.),3.5)+.22*pow(max(a,b),9.);
+  float depth=gl_FragCoord.y/res.y;
+  vec3 col=mix(vec3(.004,.028,.055),vec3(.012,.13,.17),depth*.8+.2*w.x);
+  col+=mix(vec3(.1,.42,.55),vec3(.45,.75,.68),mid)*c*(.35+.4*depth+bass*.2);
+  col+=vec3(.05,.16,.22)*pow(max(0.,snoise(vec2(p.x*2.2+p.y*.7+w.x*.4,drift*.2))),2.)*depth;
+  col*=1.-.2*smoothstep(.6,1.8,length(p));
+  gl_FragColor=finish(col);
+}
+</script>
+
 <script>
 (() => {
 "use strict";
@@ -127,21 +248,29 @@ const say=(msg,ms)=>{hint.innerHTML=msg;hint.classList.remove("off");clearTimeou
 const gl=canvas.getContext("webgl",{antialias:false,alpha:false,depth:false,powerPreference:"low-power"});
 if(!gl){hint.textContent="Dieser Browser unterstützt kein WebGL.";return}
 
-let U={};
+let P=[];
 function initGL(){
-  const prog=gl.createProgram();
-  [[gl.VERTEX_SHADER,"attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}"],
-   [gl.FRAGMENT_SHADER,document.getElementById("fs").textContent]].forEach(([type,src])=>{
+  const base=document.getElementById("fs").textContent;
+  const prelude=base.split("void main(){")[0]+"vec4 finish(vec3 c){vec2 px=gl_FragCoord.xy;float d=hash(px+seed)+hash(px+seed+17.17)-1.;return vec4(c+d/255.+(hash(px*.73+seed*3.1)-.5)*.016,1.);}\n";
+  const make=(type,src)=>{
     const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
     if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(s));
-    gl.attachShader(prog,s);
+    return s;
+  };
+  const vs=make(gl.VERTEX_SHADER,"attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}");
+  P=["fs","m2","m3","m4","m5","m6"].map((id,n)=>{
+    const prog=gl.createProgram();
+    gl.attachShader(prog,vs);
+    gl.attachShader(prog,make(gl.FRAGMENT_SHADER,n?prelude+document.getElementById(id).textContent:base));
+    gl.bindAttribLocation(prog,0,"a");
+    gl.linkProgram(prog);
+    const u={};
+    ["res","flow","seed","bass","mid","high","T","drift","pulse","wave","breath","rip"].forEach(k=>u[k]=gl.getUniformLocation(prog,k));
+    return {prog,u};
   });
-  gl.linkProgram(prog);gl.useProgram(prog);
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
-  const a=gl.getAttribLocation(prog,"a");
-  gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
-  ["res","flow","seed","bass","mid","high"].forEach(n=>U[n]=gl.getUniformLocation(prog,n));
+  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
 }
 initGL();
 canvas.addEventListener("webglcontextlost",e=>e.preventDefault());
@@ -202,8 +331,8 @@ document.addEventListener("visibilitychange",()=>{
   if(document.visibilityState==="visible"){keepAwake();if(ctx&&ctx.state!=="closed")ctx.resume()}
 });
 
-/* Bedienung: Tippen startet, Wischen regelt die Empfindlichkeit */
-let y0=null,s0=1,moved=false,hideT;
+/* Bedienung: 4 Finger wechseln den Modus, 2 Finger regeln die Empfindlichkeit */
+let hideT,dotT;
 function setSens(v){
   sens=Math.min(6,Math.max(.25,v));
   try{localStorage.setItem("sens",sens)}catch(e){}
@@ -211,15 +340,60 @@ function setSens(v){
   level.classList.add("on");
   clearTimeout(hideT);hideT=setTimeout(()=>level.classList.remove("on"),1200);
 }
-addEventListener("pointerdown",e=>{y0=e.clientY;s0=sens;moved=false});
+
+let mode=0,prev=0,fadeStart=-1e9,breathStart=0;
+const dots=document.getElementById("dots");
+const fading=now=>now-fadeStart<2500;
+function switchMode(dir){
+  const now=performance.now();
+  if(fading(now))return;               // erst die laufende Überblendung beenden
+  prev=mode;mode=(mode+dir+6)%6;fadeStart=now;
+  if(mode===4)breathStart=now;         // Atemrhythmus beginnt mit dem Einatmen
+  [...dots.children].forEach((d,i)=>d.className=i===mode?"a":"");
+  dots.classList.add("on");
+  clearTimeout(dotT);dotT=setTimeout(()=>dots.classList.remove("on"),2500);
+}
+
+/* Wasserwellen (Modus 3) */
+const rip=new Float32Array(40);
+let ripN=0,lastRip={x:0,y:0,t:0};
+const t0=performance.now();
+function ripple(e,strength){
+  if(mode!==2||!e.isPrimary)return;
+  const m=Math.min(innerWidth,innerHeight), now=performance.now();
+  rip.set([(e.clientX-innerWidth/2)/m*1.5,(innerHeight/2-e.clientY)/m*1.5,(now-t0)/1000,strength],ripN*4);
+  ripN=(ripN+1)%10;
+  lastRip={x:e.clientX,y:e.clientY,t:now};
+}
+addEventListener("pointerdown",e=>ripple(e,1));
 addEventListener("pointermove",e=>{
-  if(y0===null)return;
-  const dy=y0-e.clientY;
-  if(Math.abs(dy)>12)moved=true;
-  if(moved)setSens(s0*Math.pow(2,dy/(innerHeight*.3)));
+  if((e.pointerType!=="mouse"||e.buttons)&&performance.now()-lastRip.t>110&&Math.hypot(e.clientX-lastRip.x,e.clientY-lastRip.y)>24)ripple(e,.55);
 });
-addEventListener("pointerup",()=>y0=null);
-addEventListener("pointercancel",()=>y0=null);
+
+let g=null,moved=false;
+const center=t=>{let x=0,y=0;for(const f of t){x+=f.clientX;y+=f.clientY}return{x:x/t.length,y:y/t.length}};
+function touch(e){
+  const n=e.touches.length;
+  if(n>1)moved=true;
+  if(n===4){
+    const c=center(e.touches);
+    if(!g||g.n!==4)g={n:4,...c,done:false};
+    else if(!g.done){
+      const dx=c.x-g.x;
+      if(Math.abs(dx)>60&&Math.abs(dx)>1.5*Math.abs(c.y-g.y)){g.done=true;switchMode(dx<0?1:-1)}
+    }
+  }else if(n===2&&(!g||g.n<=2)){
+    const c=center(e.touches);
+    if(!g)g={n:2,...c,s:sens};
+    else if(Math.abs(g.y-c.y)>24)setSens(g.s*Math.pow(2,(g.y-c.y)/(innerHeight*.3)));
+  }
+}
+addEventListener("touchstart",e=>{if(e.touches.length===1){g=null;moved=false}touch(e)},{passive:true});
+addEventListener("touchmove",touch,{passive:true});
+const end=e=>{if(!e.touches.length)g=null};
+addEventListener("touchend",end);
+addEventListener("touchcancel",end);
+addEventListener("contextmenu",e=>e.preventDefault());
 function begin(){
   begun=true;
   hint.classList.add("off");
@@ -231,12 +405,15 @@ addEventListener("click",()=>{if(!moved)begin()});
 addEventListener("keydown",e=>{
   if(e.key==="ArrowUp")setSens(sens*1.2);
   else if(e.key==="ArrowDown")setSens(sens/1.2);
+  else if(e.key==="ArrowRight"&&!e.repeat)switchMode(1);
+  else if(e.key==="ArrowLeft"&&!e.repeat)switchMode(-1);
   else if(e.key==="Enter"||e.key===" ")begin();
 });
 
 /* Animation */
 const env={bass:0,mid:0,high:0};
 const calm=matchMedia("(prefers-reduced-motion: reduce)").matches?.5:1;
+let drift=0,wave=0,pulse=0,slowBeat=0;
 let flow=0,last=performance.now(),slow=0,frames=0;
 
 function follow(key,target,dt){
@@ -263,15 +440,43 @@ function frame(now){
   // Phase aufsummieren, damit Tempoänderungen nie zu Sprüngen führen
   flow+=dt*calm*(.07+env.mid*.09+env.bass*.07);
 
-  gl.uniform2f(U.res,canvas.width,canvas.height);
-  gl.uniform1f(U.flow,flow);
-  gl.uniform1f(U.seed,(now*.37)%97);
-  gl.uniform1f(U.bass,env.bass);
-  gl.uniform1f(U.mid,env.mid);
-  gl.uniform1f(U.high,env.high);
-  gl.drawArrays(gl.TRIANGLES,0,3);
+  // Beat: schneller Bass-Anstieg gegenüber dem gleitenden Mittel
+  const onset=Math.min(1,Math.max(0,b-slowBeat)*4);
+  slowBeat+=(b-slowBeat)*(1-Math.exp(-dt/.5));
+  pulse+=(onset-pulse)*(1-Math.exp(-dt/(onset>pulse?.12:.7)));
+  drift+=dt*calm*(.09+env.mid*.12+pulse*.35);
+  wave+=dt*calm*(1.2+pulse*3);
+  const bt=((now-breathStart)/1000)%10;
+  const breath=.5-.5*Math.cos(Math.PI*(bt<4?bt/4:1+(bt-4)/6));
 
-  if(ms<200){frames++;if(ms>45)slow++}
+  const draw=n=>{
+    const {prog,u}=P[n];
+    gl.useProgram(prog);
+    gl.uniform2f(u.res,canvas.width,canvas.height);
+    gl.uniform1f(u.flow,flow);
+    gl.uniform1f(u.seed,(now*.37)%97);
+    gl.uniform1f(u.bass,env.bass);
+    gl.uniform1f(u.mid,env.mid);
+    gl.uniform1f(u.high,env.high);
+    gl.uniform1f(u.T,(now-t0)/1000);
+    gl.uniform1f(u.drift,drift);
+    gl.uniform1f(u.pulse,pulse*calm);
+    gl.uniform1f(u.wave,wave);
+    gl.uniform1f(u.breath,breath);
+    gl.uniform4fv(u.rip,rip);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+  };
+  if(fading(now)){
+    const x=Math.max(0,(now-fadeStart)/2500);
+    draw(prev);
+    gl.enable(gl.BLEND);
+    gl.blendColor(0,0,0,x*x*(3-2*x));
+    gl.blendFunc(gl.CONSTANT_ALPHA,gl.ONE_MINUS_CONSTANT_ALPHA);
+    draw(mode);
+    gl.disable(gl.BLEND);
+  }else draw(mode);
+
+  if(ms<200&&!fading(now)){frames++;if(ms>45)slow++}
   if(frames>=60){
     if(slow>30&&scale>.6){scale=Math.max(.6,scale*.8);resize()}
     frames=slow=0;
