@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#060a18">
+<title>Seidenstrom</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#060a18;touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hint{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:32px;text-align:center;pointer-events:none;color:#e9e2f0;font:italic 300 19px/1.7 Georgia,"Noto Serif",serif;letter-spacing:.04em;text-shadow:0 1px 14px #000a;transition:opacity 2s}
+#hint.off{opacity:0}
+#level{position:fixed;right:14px;top:30%;height:40%;width:2px;background:#ffffff18;opacity:0;transition:opacity 1.2s;pointer-events:none}
+#level i{position:absolute;left:0;bottom:0;width:100%;background:#f1d3a0aa}
+#level.on{opacity:1;transition-duration:.2s}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint" role="status">Tippen, um zu beginnen<br>Wischen nach oben oder unten stimmt die Empfindlichkeit</div>
+<div id="level"><i></i></div>
+
+<script id="fs" type="x-shader/x-fragment">
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec2 res;
+uniform float flow, seed, bass, mid, high;
+
+vec3 permute(vec3 x){ return mod(((x*34.0)+1.0)*x, 289.0); }
+
+float snoise(vec2 v){
+  const vec4 C=vec4(.211324865405187,.366025403784439,-.577350269189626,.024390243902439);
+  vec2 i=floor(v+dot(v,C.yy));
+  vec2 x0=v-i+dot(i,C.xx);
+  vec2 i1=x0.x>x0.y?vec2(1.,0.):vec2(0.,1.);
+  vec4 x12=x0.xyxy+C.xxzz;
+  x12.xy-=i1;
+  i=mod(i,289.0);
+  vec3 p=permute(permute(i.y+vec3(0.,i1.y,1.))+i.x+vec3(0.,i1.x,1.));
+  vec3 m=max(.5-vec3(dot(x0,x0),dot(x12.xy,x12.xy),dot(x12.zw,x12.zw)),0.);
+  m*=m; m*=m;
+  vec3 x=2.*fract(p*C.www)-1.;
+  vec3 h=abs(x)-.5;
+  vec3 a0=x-floor(x+.5);
+  m*=1.79284291400159-.85373472095314*(a0*a0+h*h);
+  vec3 g;
+  g.x=a0.x*x0.x+h.x*x0.y;
+  g.yz=a0.yz*x12.xz+h.yz*x12.yw;
+  return 130.*dot(m,g);
+}
+
+float fbm(vec2 p){
+  float s=0., a=.55;
+  mat2 r=mat2(1.6,1.2,-1.2,1.6);
+  for(int i=0;i<4;i++){
+    s+=a*snoise(p);
+    p=r*p*.95+7.3;
+    a*=.45;
+  }
+  return s;
+}
+
+/* Cosinus-Palette nach Quilez, um eine zweite Harmonische erweitert:
+   läuft weich durch Nachtblau, Violett, Bernstein und Salbei */
+vec3 palette(float t){
+  const vec3 p0=vec3(.035,.065,.19), p1=vec3(.36,.24,.52), p2=vec3(.82,.50,.21), p3=vec3(.33,.50,.41);
+  const vec3 a=(p0+p1+p2+p3)*.25, b=(p0-p2)*.5, c=(p1-p3)*.5, d=(p0-p1+p2-p3)*.25;
+  float w=6.2831853*t;
+  return clamp(a+b*cos(w)+c*sin(w)+d*cos(2.*w),0.,1.);
+}
+
+float hash(vec2 p){
+  vec3 q=fract(vec3(p.xyx)*.1031);
+  q+=dot(q,q.yzx+33.33);
+  return fract((q.x+q.y)*q.z);
+}
+
+void main(){
+  vec2 p=(gl_FragCoord.xy-.5*res)/min(res.x,res.y)*1.5;
+  float t=flow;
+  float depth=.95+bass*.75;
+
+  vec2 q=vec2(fbm(p*.7+vec2(t*.21,-t*.13)),
+              fbm(p*.7+vec2(5.2-t*.11,1.3+t*.17)));
+  vec2 r=vec2(fbm(p*.8+depth*q+vec2(1.7,9.2)+.16*vec2(sin(t*.37),cos(t*.29))),
+              fbm(p*.8+depth*q+vec2(8.3,2.8)+.16*vec2(cos(t*.31),sin(t*.23))));
+  float f=fbm(p*.65+(depth+.25)*r);
+
+  /* Farbtemperatur: Mitten schieben sanft Richtung Bernstein */
+  float tone=.04+.30*f+.22*q.x+.14*r.y+t*.035+mid*.22;
+  vec3 col=palette(tone);
+  col=mix(col,palette(tone+.27),smoothstep(.1,.9,length(q))*.45);
+
+  float body=smoothstep(-.75,.95,f+.35*r.x);
+  col*=.22+.92*body*body+.12*body;
+
+  /* seidige Lichtfalten */
+  float fold=1.-abs(sin(3.1*f+2.2*r.y));
+  fold=pow(fold,5.);
+  col+=palette(tone+.18)*fold*(.10+high*.22)*body;
+
+  col=mix(vec3(.018,.028,.075),col,.9);
+  col*=1.-.28*smoothstep(.5,1.7,length(p));
+  col*=.92+.2*(bass+mid)*.5;
+  col=col/(1.+col*.18)*1.08;
+
+  /* Dithering (dreiecksverteilt) und feines Korn */
+  vec2 px=gl_FragCoord.xy;
+  float dith=hash(px+seed)+hash(px+seed+17.17)-1.;
+  float grain=hash(px*.73+seed*3.1)-.5;
+  col+=dith/255.+grain*.018;
+
+  gl_FragColor=vec4(col,1.);
+}
+</script>
+
+<script>
+(() => {
+"use strict";
+const canvas=document.getElementById("c"), hint=document.getElementById("hint"),
+      level=document.getElementById("level"), bar=level.firstElementChild;
+const say=(msg,ms)=>{hint.innerHTML=msg;hint.classList.remove("off");clearTimeout(say.t);say.t=setTimeout(()=>hint.classList.add("off"),ms)};
+
+const gl=canvas.getContext("webgl",{antialias:false,alpha:false,depth:false,powerPreference:"low-power"});
+if(!gl){hint.textContent="Dieser Browser unterstützt kein WebGL.";return}
+
+let U={};
+function initGL(){
+  const prog=gl.createProgram();
+  [[gl.VERTEX_SHADER,"attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}"],
+   [gl.FRAGMENT_SHADER,document.getElementById("fs").textContent]].forEach(([type,src])=>{
+    const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(s));
+    gl.attachShader(prog,s);
+  });
+  gl.linkProgram(prog);gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  const a=gl.getAttribLocation(prog,"a");
+  gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
+  ["res","flow","seed","bass","mid","high"].forEach(n=>U[n]=gl.getUniformLocation(prog,n));
+}
+initGL();
+canvas.addEventListener("webglcontextlost",e=>e.preventDefault());
+canvas.addEventListener("webglcontextrestored",()=>{initGL();resize()});
+
+/* Auflösung: startet hochauflösend und sinkt nur, wenn die GPU nicht mitkommt */
+let scale=Math.min(devicePixelRatio||1,2);
+function resize(){
+  canvas.width=Math.round(innerWidth*scale);
+  canvas.height=Math.round(innerHeight*scale);
+  gl.viewport(0,0,canvas.width,canvas.height);
+}
+addEventListener("resize",resize);resize();
+
+/* Audio */
+let ctx,analyser,data,starting=false;
+let sens=1;
+try{sens=parseFloat(localStorage.getItem("sens"))||1}catch(e){}
+
+async function startAudio(){
+  if(analyser){ctx.resume();return}
+  if(starting)return;
+  starting=true;
+  try{
+    ctx=new (window.AudioContext||window.webkitAudioContext)();
+    ctx.resume();
+    const stream=await navigator.mediaDevices.getUserMedia({
+      audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}
+    });
+    analyser=ctx.createAnalyser();
+    analyser.fftSize=2048;
+    analyser.smoothingTimeConstant=.8;
+    analyser.minDecibels=-90;
+    analyser.maxDecibels=-20;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    data=new Uint8Array(analyser.frequencyBinCount);
+  }catch(e){
+    if(ctx)ctx.close();
+    say("Kein Mikrofonzugriff.<br>Erlaube das Mikrofon, öffne die Seite über https und tippe erneut.",7000);
+  }
+  starting=false;
+}
+function band(lo,hi){
+  const hz=ctx.sampleRate/analyser.fftSize;
+  const a=Math.max(1,Math.floor(lo/hz)), b=Math.min(data.length-1,Math.ceil(hi/hz));
+  let s=0;
+  for(let i=a;i<=b;i++)s+=data[i];
+  return s/((b-a+1)*255);
+}
+
+/* Wake Lock */
+let lock=null,begun=false;
+async function keepAwake(){
+  if(!begun||lock||!navigator.wakeLock||document.visibilityState!=="visible")return;
+  try{lock=await navigator.wakeLock.request("screen");lock.addEventListener("release",()=>lock=null)}catch(e){}
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="visible"){keepAwake();if(ctx&&ctx.state!=="closed")ctx.resume()}
+});
+
+/* Bedienung: Tippen startet, Wischen regelt die Empfindlichkeit */
+let y0=null,s0=1,moved=false,hideT;
+function setSens(v){
+  sens=Math.min(6,Math.max(.25,v));
+  try{localStorage.setItem("sens",sens)}catch(e){}
+  bar.style.height=(Math.log(sens/.25)/Math.log(24)*100)+"%";
+  level.classList.add("on");
+  clearTimeout(hideT);hideT=setTimeout(()=>level.classList.remove("on"),1200);
+}
+addEventListener("pointerdown",e=>{y0=e.clientY;s0=sens;moved=false});
+addEventListener("pointermove",e=>{
+  if(y0===null)return;
+  const dy=y0-e.clientY;
+  if(Math.abs(dy)>12)moved=true;
+  if(moved)setSens(s0*Math.pow(2,dy/(innerHeight*.3)));
+});
+addEventListener("pointerup",()=>y0=null);
+addEventListener("pointercancel",()=>y0=null);
+function begin(){
+  begun=true;
+  hint.classList.add("off");
+  startAudio();keepAwake();
+  const el=document.documentElement;
+  if(!document.fullscreenElement&&el.requestFullscreen)el.requestFullscreen().catch(()=>{});
+}
+addEventListener("click",()=>{if(!moved)begin()});
+addEventListener("keydown",e=>{
+  if(e.key==="ArrowUp")setSens(sens*1.2);
+  else if(e.key==="ArrowDown")setSens(sens/1.2);
+  else if(e.key==="Enter"||e.key===" ")begin();
+});
+
+/* Animation */
+const env={bass:0,mid:0,high:0};
+const calm=matchMedia("(prefers-reduced-motion: reduce)").matches?.5:1;
+let flow=0,last=performance.now(),slow=0,frames=0;
+
+function follow(key,target,dt){
+  const tau=target>env[key]?3.5:7;           // Sekunden: langsam hoch, noch langsamer runter
+  env[key]+=(target-env[key])*(1-Math.exp(-dt/tau));
+}
+function frame(now){
+  requestAnimationFrame(frame);
+  const ms=now-last;
+  if(ms<30)return;                           // rund 30 fps schonen Akku und GPU
+  last=now;
+  const dt=Math.min(ms/1000,.1);
+
+  let b=0,m=0,h=0;
+  if(analyser){
+    analyser.getByteFrequencyData(data);
+    const lift=(v,g)=>Math.min(1,Math.max(0,v-.06)*g*sens);
+    b=lift(band(25,150),1.4);
+    m=lift(band(150,2000),1.8);
+    h=lift(band(2000,10000),2.6);
+  }
+  follow("bass",b,dt);follow("mid",m,dt);follow("high",h,dt);
+
+  // Phase aufsummieren, damit Tempoänderungen nie zu Sprüngen führen
+  flow+=dt*calm*(.07+env.mid*.09+env.bass*.07);
+
+  gl.uniform2f(U.res,canvas.width,canvas.height);
+  gl.uniform1f(U.flow,flow);
+  gl.uniform1f(U.seed,(now*.37)%97);
+  gl.uniform1f(U.bass,env.bass);
+  gl.uniform1f(U.mid,env.mid);
+  gl.uniform1f(U.high,env.high);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+
+  if(ms<200){frames++;if(ms>45)slow++}
+  if(frames>=60){
+    if(slow>30&&scale>.6){scale=Math.max(.6,scale*.8);resize()}
+    frames=slow=0;
+  }
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
