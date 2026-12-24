@@ -17,13 +17,43 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 #dots i{width:5px;height:5px;border-radius:50%;background:#fff;opacity:.25}
 #dots i.a{opacity:.8;box-shadow:0 0 7px #fff9}
 #level.on{opacity:1;transition-duration:.2s}
+.sheet{position:fixed;inset:0;z-index:5;display:none;align-items:center;justify-content:center;padding:16px;background:#0004}
+.sheet.on{display:flex}
+.glass{width:min(460px,100%);max-height:100%;overflow:auto;touch-action:pan-y;box-sizing:border-box;padding:22px;border-radius:24px;background:#141a3380;border:1px solid #ffffff22;-webkit-backdrop-filter:blur(22px) saturate(1.3);backdrop-filter:blur(22px) saturate(1.3);color:#eee8f4;font:300 15px/1.5 system-ui,sans-serif;display:flex;flex-direction:column;gap:10px}
+.glass h2{margin:0;font:italic 300 22px Georgia,serif}
+.glass button,.glass input,.glass textarea{font:inherit;color:inherit;background:#ffffff14;border:1px solid #ffffff26;border-radius:12px;padding:11px 13px;user-select:text;-webkit-user-select:text}
+.glass button:disabled{opacity:.4}
+.glass small{opacity:.7}
+#lyr{position:fixed;inset:0;z-index:2;pointer-events:none;overflow:hidden}
+#lyr div{position:absolute;left:7%;right:7%;top:50%;text-align:center;color:#fbf6ff;font:300 clamp(24px,5.2vmin,48px)/1.3 Georgia,"Noto Serif",serif;text-shadow:0 2px 24px #000c;opacity:0;visibility:hidden;transition:transform 1.4s cubic-bezier(.25,.1,.2,1),opacity 1.4s,filter 1.4s,visibility 1.4s}
+#lyr div.near{visibility:visible;opacity:.32;filter:blur(2px)}
+#lyr div.act{visibility:visible;opacity:1;filter:none;text-shadow:0 0 26px #d9c6ff66,0 2px 20px #000c}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="hint" role="status">Tippen, um zu beginnen<br>Mit 4 Fingern seitwärts: Modus wechseln<br>Mit 2 Fingern hoch oder runter: Empfindlichkeit</div>
+<div id="hint" role="status">Tippen, um zu beginnen<br>4 Finger nach oben (oder L): Songtext<br>Mit 4 Fingern seitwärts: Modus wechseln<br>Mit 2 Fingern hoch oder runter: Empfindlichkeit</div>
 <div id="level"><i></i></div>
 <div id="dots"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+<div id="lyr"></div>
+<div class="sheet" id="src"><div class="glass">
+<h2>Woher kommt die Musik?</h2>
+<button id="bTab">Internes Tablet-Audio (Browser-Tab)</button>
+<button id="bMic">Raum-Mikrofon (mit Noise-Gate)</button>
+<small id="srcMsg">Beim Tab-Ton den Musik-Tab wählen und „Tab-Audio teilen“ aktivieren. Später erneut öffnen: lange drücken.</small>
+</div></div>
+<div class="sheet" id="words"><div class="glass">
+<h2>Songtext</h2>
+<input id="art" placeholder="Interpret" autocomplete="off">
+<input id="tit" placeholder="Songtitel" autocomplete="off">
+<button id="bFind">Text bei lrclib.net suchen</button>
+<textarea id="own" rows="6" placeholder="… oder eigenen Text einfügen (auch mit [mm:ss] Zeitstempeln)"></textarea>
+<button id="bOwn">Diesen Text verwenden</button>
+<small id="wMsg">Antippen springt zur nächsten Zeile. Bei Zeitstempeln beim Einsatz der ersten Zeile tippen.</small>
+<button id="bClear">Text ausblenden</button>
+<button id="bClose">Schließen</button>
+</div></div>
 
 <script id="fs" type="x-shader/x-fragment">
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -286,32 +316,56 @@ function resize(){
 addEventListener("resize",resize);resize();
 
 /* Audio */
-let ctx,analyser,data,starting=false;
+let ctx,analyser,data,stream,starting=false,source="mic";
 let sens=1;
 try{sens=parseFloat(localStorage.getItem("sens"))||1}catch(e){}
+const $=id=>document.getElementById(id);
+const floor={};
 
-async function startAudio(){
-  if(analyser){ctx.resume();return}
+function stopAudio(){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  if(ctx&&ctx.state!=="closed")ctx.close();
+  stream=ctx=analyser=null;
+}
+async function startAudio(kind){
   if(starting)return;
   starting=true;
   try{
+    const raw={echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+    // muss direkt aus dem Klick heraus aufgerufen werden
+    const next=await(kind==="tab"
+      ?navigator.mediaDevices.getDisplayMedia({video:true,audio:raw})
+      :navigator.mediaDevices.getUserMedia({audio:raw}));
+    next.getVideoTracks().forEach(t=>t.stop());
+    if(!next.getAudioTracks().length)throw new Error("noaudio");
+    stopAudio();
+    stream=next;source=kind;
     ctx=new (window.AudioContext||window.webkitAudioContext)();
     ctx.resume();
-    const stream=await navigator.mediaDevices.getUserMedia({
-      audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}
-    });
     analyser=ctx.createAnalyser();
     analyser.fftSize=2048;
-    analyser.smoothingTimeConstant=.8;
+    analyser.smoothingTimeConstant=kind==="tab"?.75:.65;
     analyser.minDecibels=-90;
     analyser.maxDecibels=-20;
-    ctx.createMediaStreamSource(stream).connect(analyser);
+    ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(analyser);
     data=new Uint8Array(analyser.frequencyBinCount);
+    for(const k in floor)delete floor[k];
+    $("src").classList.remove("on");
   }catch(e){
-    if(ctx)ctx.close();
-    say("Kein Mikrofonzugriff.<br>Erlaube das Mikrofon, öffne die Seite über https und tippe erneut.",7000);
+    $("srcMsg").textContent=e.message==="noaudio"
+      ?"Kein Ton erhalten. Wähle einen Tab und aktiviere „Tab-Audio teilen“."
+      :"Zugriff nicht möglich. Erlaube ihn und öffne die Seite über https.";
+    $("src").classList.add("on");
   }
   starting=false;
+}
+/* Adaptives Gate: Das Grundrauschen sinkt schnell mit und steigt nur sehr langsam */
+function gate(key,v,dt){
+  if(source==="tab")return Math.max(0,v-.02);
+  let f=floor[key]===undefined?v:floor[key];
+  f=v<f?f+(v-f)*(1-Math.exp(-dt/.6)):Math.min(v,f+dt*.004);
+  floor[key]=Math.min(f,.45);
+  return Math.max(0,v-floor[key]-.045)/(1-floor[key]);
 }
 function band(lo,hi){
   const hz=ctx.sampleRate/analyser.fftSize;
@@ -373,6 +427,8 @@ addEventListener("pointermove",e=>{
 let g=null,moved=false;
 const center=t=>{let x=0,y=0;for(const f of t){x+=f.clientX;y+=f.clientY}return{x:x/t.length,y:y/t.length}};
 function touch(e){
+  if(e.target.closest&&e.target.closest(".sheet"))return;
+  if(e.touches.length>1)clearTimeout(press);
   const n=e.touches.length;
   if(n>1)moved=true;
   if(n===4){
@@ -380,7 +436,8 @@ function touch(e){
     if(!g||g.n!==4)g={n:4,...c,done:false};
     else if(!g.done){
       const dx=c.x-g.x;
-      if(Math.abs(dx)>60&&Math.abs(dx)>1.5*Math.abs(c.y-g.y)){g.done=true;switchMode(dx<0?1:-1)}
+      if(g.y-c.y>60&&g.y-c.y>1.5*Math.abs(dx)){g.done=true;openWords()}
+      else if(Math.abs(dx)>60&&Math.abs(dx)>1.5*Math.abs(c.y-g.y)){g.done=true;switchMode(dx<0?1:-1)}
     }
   }else if(n===2&&(!g||g.n<=2)){
     const c=center(e.touches);
@@ -397,17 +454,126 @@ addEventListener("contextmenu",e=>e.preventDefault());
 function begin(){
   begun=true;
   hint.classList.add("off");
-  startAudio();keepAwake();
-  const el=document.documentElement;
-  if(!document.fullscreenElement&&el.requestFullscreen)el.requestFullscreen().catch(()=>{});
+  keepAwake();
+  $("src").classList.add("on");
 }
-addEventListener("click",()=>{if(!moved)begin()});
+function choose(kind){
+  startAudio(kind);keepAwake();
+  const el=document.documentElement;
+  if(kind==="mic"&&!document.fullscreenElement&&el.requestFullscreen)el.requestFullscreen().catch(()=>{});
+}
+if(!(navigator.mediaDevices&&navigator.mediaDevices.getDisplayMedia)){
+  $("bTab").disabled=true;
+  $("srcMsg").textContent="Dieser Browser kann keinen Tab-Ton abgreifen (z. B. Chrome auf Android). Nutze das Mikrofon. Später erneut öffnen: lange drücken.";
+}
+$("bTab").onclick=()=>choose("tab");
+$("bMic").onclick=()=>choose("mic");
+
+let lines=[],els=[],cur=0,synced=false,clock=null,since=0,beats=0,lastBeat=0,request=0;
+function show(i){
+  cur=Math.max(0,Math.min(i,lines.length-1));since=performance.now();beats=0;
+  let h=0;
+  els.forEach((el,n)=>{el.className=n===cur&&(!synced||clock!==null)?"act":Math.abs(n-cur)<3?"near":""});
+  if(!els.length)return;
+  // Zeilen mittig um die aktive stapeln, auch wenn sie umbrechen
+  const mid=els[cur].offsetHeight/2;
+  els[cur].style.transform=`translateY(${-mid}px)`;
+  h=mid+18;
+  for(let n=cur+1;n<els.length;n++){els[n].style.transform=`translateY(${h}px)`;h+=els[n].offsetHeight+18}
+  h=-mid-18;
+  for(let n=cur-1;n>=0;n--){h-=els[n].offsetHeight;els[n].style.transform=`translateY(${h}px)`;h-=18}
+}
+function setLyrics(text){
+  lines=[];
+  const stamp=/\[(\d+):(\d+(?:\.\d+)?)\]/g;
+  synced=/\[\d+:\d+/.test(text);
+  for(const row of text.split(/\r?\n/)){
+    const words=row.replace(/\[[^\]]*\]/g,"").trim();
+    if(synced)for(const m of row.matchAll(stamp))lines.push({t:+m[1]*60+ +m[2],x:words||"♪"});
+    else if(words)lines.push({x:words});
+  }
+  lines.sort((a,b)=>(a.t||0)-(b.t||0));
+  $("lyr").replaceChildren(...(els=lines.map(l=>{const d=document.createElement("div");d.textContent=l.x;return d})));
+  clock=null;
+  if(lines.length)show(0);
+}
+function nextLine(){
+  const i=synced&&clock===null?0:cur+1;
+  if(i>=lines.length)return;
+  if(synced)clock=performance.now()-lines[i].t*1000;   // Tippen richtet die Uhr neu aus
+  show(i);
+}
+function tickLyrics(now){
+  if(!lines.length||$("words").classList.contains("on"))return;
+  if(synced){
+    if(clock===null)return;
+    let i=cur;
+    while(i+1<lines.length&&(now-clock)/1000>=lines[i+1].t)i++;
+    if(i!==cur)show(i);
+  }else if(beats>=8&&now-since>3500&&cur+1<lines.length)show(cur+1);
+}
+function openWords(){
+  if(!begun)return;
+  $("src").classList.remove("on");
+  $("words").classList.add("on");
+  $("lyr").style.display="none";
+}
+function closeWords(){
+  $("words").classList.remove("on");
+  $("lyr").style.display="";
+  if(document.activeElement)document.activeElement.blur();
+  if(lines.length)show(cur);
+}
+$("bClose").onclick=closeWords;
+$("bClear").onclick=()=>{request++;setLyrics("");closeWords()};
+$("bOwn").onclick=()=>{
+  if(!$("own").value.trim()){$("wMsg").textContent="Bitte zuerst einen Text einfügen.";return}
+  request++;setLyrics($("own").value);closeWords();
+};
+$("bFind").onclick=async()=>{
+  const artist=$("art").value.trim(),title=$("tit").value.trim(),id=++request;
+  if(!artist||!title){$("wMsg").textContent="Bitte Interpret und Titel eingeben.";return}
+  $("wMsg").textContent="Suche …";
+  try{
+    const res=await fetch("https://lrclib.net/api/search?"+new URLSearchParams({artist_name:artist,track_name:title}));
+    if(!res.ok)throw 0;
+    const list=await res.json();
+    if(id!==request)return;
+    const hit=list.find(x=>x.syncedLyrics)||list.find(x=>x.plainLyrics);
+    if(!hit){$("wMsg").textContent="Kein Text gefunden. Prüfe die Schreibweise oder füge ihn selbst ein.";return}
+    setLyrics(hit.syncedLyrics||hit.plainLyrics);
+    $("wMsg").textContent=hit.trackName+" – "+hit.artistName+(synced?": mit Zeitstempeln. Schließen und beim Einsatz der ersten Zeile tippen.":": ohne Zeitstempel. Schließen, die Zeilen folgen den Beats.");
+  }catch(e){if(id===request)$("wMsg").textContent="lrclib.net ist gerade nicht erreichbar."}
+};
+
+/* Antippen: Start oder nächste Zeile. Langes Drücken: Audio-Quelle */
+let press,px=0,py=0,held=false;
+addEventListener("pointerdown",e=>{
+  clearTimeout(press);
+  if(!e.isPrimary)return;
+  held=false;px=e.clientX;py=e.clientY;
+  if(begun&&!e.target.closest(".sheet"))press=setTimeout(()=>{if(!moved){held=true;$("src").classList.add("on")}},900);
+});
+addEventListener("pointermove",e=>{if(e.isPrimary&&Math.hypot(e.clientX-px,e.clientY-py)>14)clearTimeout(press)});
+addEventListener("pointerup",()=>clearTimeout(press));
+addEventListener("pointercancel",()=>clearTimeout(press));
+addEventListener("click",e=>{
+  if(held){held=false;return}
+  if(e.target.closest(".sheet")){if(e.target.id==="src")e.target.classList.remove("on");return}
+  if(moved)return;
+  if(!begun)begin();else nextLine();
+});
+addEventListener("resize",()=>{if(lines.length)show(cur)});
 addEventListener("keydown",e=>{
+  if(e.key==="Escape"){closeWords();$("src").classList.remove("on");return}
+  if(e.target.closest("input,textarea,button,.sheet"))return;
+  if(e.key.toLowerCase()==="l"){e.preventDefault();openWords();return}
+  if(e.key.toLowerCase()==="a"&&begun){$("src").classList.add("on");return}
   if(e.key==="ArrowUp")setSens(sens*1.2);
   else if(e.key==="ArrowDown")setSens(sens/1.2);
   else if(e.key==="ArrowRight"&&!e.repeat)switchMode(1);
   else if(e.key==="ArrowLeft"&&!e.repeat)switchMode(-1);
-  else if(e.key==="Enter"||e.key===" ")begin();
+  else if(e.key==="Enter"||e.key===" "){e.preventDefault();begun?nextLine():begin()}
 });
 
 /* Animation */
@@ -430,10 +596,10 @@ function frame(now){
   let b=0,m=0,h=0;
   if(analyser){
     analyser.getByteFrequencyData(data);
-    const lift=(v,g)=>Math.min(1,Math.max(0,v-.06)*g*sens);
-    b=lift(band(25,150),1.4);
-    m=lift(band(150,2000),1.8);
-    h=lift(band(2000,10000),2.6);
+    const lift=(k,v,gain)=>Math.min(1,gate(k,v,dt)*gain*sens);
+    b=lift("b",band(25,150),1.6);
+    m=lift("m",band(150,2000),2);
+    h=lift("h",band(2000,10000),2.8);
   }
   follow("bass",b,dt);follow("mid",m,dt);follow("high",h,dt);
 
@@ -441,7 +607,9 @@ function frame(now){
   flow+=dt*calm*(.07+env.mid*.09+env.bass*.07);
 
   // Beat: schneller Bass-Anstieg gegenüber dem gleitenden Mittel
-  const onset=Math.min(1,Math.max(0,b-slowBeat)*4);
+  const onset=Math.min(1,Math.max(0,b-slowBeat-(source==="mic"?.04:.01))*4);
+  if(onset>.25&&now-lastBeat>320){lastBeat=now;beats++}
+  tickLyrics(now);
   slowBeat+=(b-slowBeat)*(1-Math.exp(-dt/.5));
   pulse+=(onset-pulse)*(1-Math.exp(-dt/(onset>pulse?.12:.7)));
   drift+=dt*calm*(.09+env.mid*.12+pulse*.35);
